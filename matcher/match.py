@@ -128,6 +128,10 @@ def run(vectors: Path, state: Path, inbox: dict, k: int = TOP_K) -> dict:
     allowed = np.ones(len(ids), dtype=bool)
     picks = top_k(users, jobs, allowed, k) if len(pids) else []
     wanted = {ids[j] for p in picks for j, _ in p}
+    # Every open US job on the boards of employers people applied to (boards.py, D46), sent like a match.
+    from .boards import board_job_ids  # local import: boards.py imports first_cut from here
+    applied, board_stats = board_job_ids(state, inbox.get("boards") or [])
+    wanted |= applied
     held = set(inbox.get("held", []))
     rows = job_rows(state, wanted | held)
     index = {jid: i for i, jid in enumerate(ids)}
@@ -136,6 +140,8 @@ def run(vectors: Path, state: Path, inbox: dict, k: int = TOP_K) -> dict:
         r = rows.get(jid)
         if r is None or not first_cut(r):
             continue
+        if jid not in index:
+            continue  # no vector yet (a board job the Fleet hasn't embedded): sent once it has one
         r = {key: (val.isoformat() if hasattr(val, "isoformat") else val) for key, val in r.items() if key not in ("closed_at", "is_us", "duplicate_of", "last_seen")}
         r["vector"] = [round(float(x), 5) for x in jobs[index[jid]]]
         out_jobs.append(r)
@@ -143,4 +149,4 @@ def run(vectors: Path, state: Path, inbox: dict, k: int = TOP_K) -> dict:
     return {"jobs": out_jobs, "closed": closed, "closed_detail": [closure(j, rows.get(j)) for j in closed],
             "seen": {j: iso(rows[j].get("last_seen")) for j in sorted(held - set(closed)) if iso(rows[j].get("last_seen"))},
             "stats": {"users": len(pids), "fleet_jobs": len(ids), "picked": len(wanted), "sent": len(out_jobs),
-                      "held": len(held), "closed": len(closed)}}
+                      "held": len(held), "closed": len(closed), "applied_boards": board_stats}}
