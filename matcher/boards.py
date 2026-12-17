@@ -4,15 +4,19 @@ Recrutas only shows Fleet jobs that match someone's resume, so an employer a per
 Solutions: 179 jobs read daily, 1 ever shown) stays unwatched, and the takedown alert for that application
 can't fire. Recrutas sends the link keys of the postings people applied to (`applied_link_keys`: 16-hex
 SHA-1 of the canonical link, server/lib/canonical-url.ts linkKey, the same as catalog.link_key here; no
-link or id leaves the server). This finds those postings in the Fleet state (closed ones included), takes
+link or id leaves the server), plus, for a Workday posting, its `workday_key` (tenant and requisition, so
+the job board link and the apply page link people actually saved meet). This finds those postings in the Fleet state (closed ones included), takes
 the Fleet's own board for each (`board_id`, no guessing from the link), and returns the open US jobs on
 those boards, so they are sent like matches.
 Measured Dec 17 on the Dec 14 state: 128 of 164 application links found, on 110 boards.
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -21,6 +25,41 @@ import pyarrow.parquet as pq
 from .catalog import link_key
 from .match import first_cut
 
+OWN_HOST = re.compile(r"^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$")
+SITE_HOST = re.compile(r"^wd\d+\.myworkdaysite\.com$")
+REQ = re.compile(r"[a-z0-9-]{3,}")
+
+
+def workday_key(url: str | None) -> str | None:
+    """One key for a Workday posting, whatever link reaches it: first 16 hex of SHA-1 of
+    "wd|<tenant>|<requisition>", lowercase (tenant from the host, or after "recruiting/" on myworkdaysite.com;
+    requisition after the last "_" of the last path segment carrying one, so apply pages such as
+    ".../Analyst_R69033/apply/applyManually" count). Same as Recrutas's server/lib/workday-link.ts
+    workdayKey (fixed test vectors in both). None when not a Workday posting link."""
+    if not url or "myworkday" not in url.lower():
+        return None
+    try:
+        # Like the server's WHATWG URL parse: outer spaces dropped, "\\" read as "/".
+        parts = urlsplit(url.strip().replace("\\", "/"))
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    segs = [s for s in parts.path.split("/") if s]
+    m = OWN_HOST.match(host)
+    tenant = m.group(1) if m else None
+    if not tenant and SITE_HOST.match(host):
+        low = [s.lower() for s in segs]
+        i = low.index("recruiting") if "recruiting" in low else -1
+        tenant = low[i + 1] if i >= 0 and i + 1 < len(low) else None
+    if not tenant:
+        return None
+    req = next((r for r in (s.rsplit("_", 1)[1].lower() if "_" in s else "" for s in reversed(segs))
+                if REQ.fullmatch(r) and any(c.isdigit() for c in r)), None)
+    if not req:
+        return None
+    return hashlib.sha1(f"wd|{tenant}|{req}".encode()).hexdigest()[:16]
+
+
 MAX_PER_BOARD = 100  # newest first; a big employer has thousands
 MAX_TOTAL = 3000     # all boards together: bounds the outbox (fleet-ingest memory, D74)
 
@@ -28,8 +67,11 @@ MAX_TOTAL = 3000     # all boards together: bounds the outbox (fleet-ingest memo
 def applied_boards(state: Path, keys: set[str]) -> set[str]:
     """The Fleet boards of the postings with these link keys. A posting's own link decides; its apply link
     counts only for a key no posting link has and only when it names one board (a shared careers page used
-    as the apply link on many boards must not pull them all in). Repeats marked duplicate_of are skipped."""
+    as the apply link on many boards must not pull them all in). A workday_key is looser than a link key
+    (two boards of one tenant could share a requisition), so a key found only that way also needs one
+    board. Repeats marked duplicate_of are skipped."""
     by_url: dict[str, set[str]] = {}
+    by_wd: dict[str, set[str]] = {}
     by_apply: dict[str, set[str]] = {}
     if not keys:
         return set()
@@ -42,15 +84,21 @@ def applied_boards(state: Path, keys: set[str]) -> set[str]:
             keep = pc.and_(keep, pc.is_null(t.column("duplicate_of")))
         for r in t.filter(keep).to_pylist():
             k = link_key(r.get("url"))
-            if k in keys:
+            if k and k in keys:
                 by_url.setdefault(k, set()).add(r["board_id"])
+            k = workday_key(r.get("url"))
+            if k and k in keys:
+                by_wd.setdefault(k, set()).add(r["board_id"])
             if r.get("apply_url"):
-                k = link_key(r["apply_url"])
-                if k in keys:
-                    by_apply.setdefault(k, set()).add(r["board_id"])
+                for k in (link_key(r["apply_url"]), workday_key(r["apply_url"])):
+                    if k and k in keys:
+                        by_apply.setdefault(k, set()).add(r["board_id"])
     boards = set().union(*by_url.values()) if by_url else set()
-    for k, found in by_apply.items():
+    for k, found in by_wd.items():
         if k not in by_url and len(found) == 1:
+            boards |= found
+    for k, found in by_apply.items():
+        if k not in by_url and k not in by_wd and len(found) == 1:
             boards |= found
     return boards
 
