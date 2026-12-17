@@ -58,7 +58,7 @@ def test_run_sends_open_us_jobs_on_the_applied_boards_only(tmp_path: Path):
     keys = [link_key(APPLIED), link_key("https://job-boards.greenhouse.io/acme/jobs/1")]
     out = M.run(vectors, state, {"candidates": [], "held": [], "applied_link_keys": keys})
     assert sorted(j["job_id"] for j in out["jobs"]) == ["g1", "m1"]  # open, US, with a vector; not the other employer
-    assert out["stats"]["applied_boards"] == {"asked": 2, "boards": 2, "jobs": 2, "capped": False}
+    assert out["stats"]["applied_boards"] == {"asked": 2, "boards": 2, "jobs": 2, "boards_cut": 0, "capped": False}
     assert out["stats"]["picked"] == 0
 
 
@@ -82,3 +82,18 @@ def test_caps_newest_first_boards_in_turn_and_unembedded_skipped(tmp_path: Path)
     ids, stats = B.board_job_ids(state, keys, cap=5, total=3)
     assert ids == {"a4", "a3", "b1"} and stats["capped"]  # boards in order, in turn, newest first
     assert B.board_job_ids(state, keys, embedded={"a0", "b0"})[0] == {"a0", "b0"}
+    assert B.board_job_ids(state, keys, cap=5, total=7)[1]["capped"] is False  # exactly full is not capped
+    assert B.board_job_ids(state, [k.upper() for k in keys], cap=2)[0] == {"a4", "a3", "b1", "b0"}
+
+
+def test_duplicates_and_shared_apply_links_pull_in_no_other_board(tmp_path: Path):
+    shared_apply = "https://careers.example.com/apply"
+    state = write_state(tmp_path / "s.parquet", [
+        {"job_id": "a1", "board_id": "lever:acme", "url": "https://jobs.lever.co/acme/1", "is_us": True, "title": "A1"},
+        {"job_id": "d1", "board_id": "staffing:many", "url": "https://jobs.lever.co/acme/1", "is_us": True, "title": "copy", "duplicate_of": "a1"},
+        {"job_id": "d2", "board_id": "staffing:many", "url": "https://staff.example/9", "is_us": True, "title": "other"},
+        {"job_id": "s1", "board_id": "x:one", "url": "https://one.example/1", "apply_url": shared_apply, "is_us": True, "title": "S1"},
+        {"job_id": "s2", "board_id": "x:two", "url": "https://two.example/2", "apply_url": shared_apply, "is_us": True, "title": "S2"},
+    ])
+    assert B.applied_boards(state, {link_key("https://jobs.lever.co/acme/1")}) == {"lever:acme"}
+    assert B.applied_boards(state, {link_key(shared_apply)}) == set()

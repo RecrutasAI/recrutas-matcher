@@ -11,6 +11,7 @@ Measured Dec 17 on the Dec 14 state: 128 of 164 application links found, on 110 
 """
 from __future__ import annotations
 
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -25,17 +26,46 @@ MAX_TOTAL = 3000     # all boards together: bounds the outbox (fleet-ingest memo
 
 
 def applied_boards(state: Path, keys: set[str]) -> set[str]:
-    """The Fleet boards of the postings with these link keys (the posting link or its apply link)."""
-    boards: set[str] = set()
+    """The Fleet boards of the postings with these link keys. A posting's own link decides; its apply link
+    counts only for a key no posting link has and only when it names one board (a shared careers page used
+    as the apply link on many boards must not pull them all in). Repeats marked duplicate_of are skipped."""
+    by_url: dict[str, set[str]] = {}
+    by_apply: dict[str, set[str]] = {}
     if not keys:
-        return boards
+        return set()
     f = pq.ParquetFile(state)
-    cols = [c for c in ("board_id", "url", "apply_url") if c in f.schema_arrow.names]
+    cols = [c for c in ("board_id", "url", "apply_url", "duplicate_of") if c in f.schema_arrow.names]
     for batch in f.iter_batches(batch_size=200_000, columns=cols):
-        for r in pa.Table.from_batches([batch]).to_pylist():
-            if r.get("board_id") and (link_key(r.get("url")) in keys or (r.get("apply_url") and link_key(r["apply_url"]) in keys)):
-                boards.add(r["board_id"])
+        t = pa.Table.from_batches([batch])
+        keep = pc.is_valid(t.column("board_id"))
+        if "duplicate_of" in t.column_names:
+            keep = pc.and_(keep, pc.is_null(t.column("duplicate_of")))
+        for r in t.filter(keep).to_pylist():
+            k = link_key(r.get("url"))
+            if k in keys:
+                by_url.setdefault(k, set()).add(r["board_id"])
+            if r.get("apply_url"):
+                k = link_key(r["apply_url"])
+                if k in keys:
+                    by_apply.setdefault(k, set()).add(r["board_id"])
+    boards = set().union(*by_url.values()) if by_url else set()
+    for k, found in by_apply.items():
+        if k not in by_url and len(found) == 1:
+            boards |= found
     return boards
+
+
+def _when(v) -> datetime:
+    """posted_at as a time for newest-first ordering; missing or unreadable sorts last."""
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=UTC)
+    if isinstance(v, date):
+        return datetime(v.year, v.month, v.day, tzinfo=UTC)
+    try:
+        d = datetime.fromisoformat(str(v))
+        return d if d.tzinfo else d.replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=UTC)
 
 
 def board_job_ids(state: Path, keys: list, embedded: set[str] | None = None,
@@ -43,9 +73,10 @@ def board_job_ids(state: Path, keys: list, embedded: set[str] | None = None,
     """Open US job ids on the boards of the applied postings: only ids with a vector when `embedded` is
     given, at most `cap` per board (newest posted first) and `total` in all (boards in turn, in board order,
     so the same inbox always gives the same jobs), plus counts for the stats."""
-    asked = {k for k in keys if isinstance(k, str) and len(k) == 16}
+    asked = {k.strip().lower() for k in keys if isinstance(k, str)}
+    asked = {k for k in asked if len(k) == 16 and all(c in "0123456789abcdef" for c in k)}
     boards = applied_boards(state, asked)
-    stats = {"asked": len(asked), "boards": len(boards), "jobs": 0, "capped": False}
+    stats = {"asked": len(asked), "boards": len(boards), "jobs": 0, "boards_cut": 0, "capped": False}
     if not boards:
         return set(), stats
     f = pq.ParquetFile(state)
@@ -58,18 +89,12 @@ def board_job_ids(state: Path, keys: list, embedded: set[str] | None = None,
         t = pa.Table.from_batches([batch])
         t = t.filter(pc.fill_null(pc.is_in(t.column("board_id"), value_set=value_set), False))
         for r in t.to_pylist():
-            if not first_cut(r) or (embedded is not None and r["job_id"] not in embedded):
+            if not r.get("job_id") or not first_cut(r) or (embedded is not None and r["job_id"] not in embedded):
                 continue
-            posted = r.get("posted_at")
-            found[r["board_id"]].append((posted.isoformat() if hasattr(posted, "isoformat") else str(posted or ""), r["job_id"]))
+            found[r["board_id"]].append((_when(r.get("posted_at")), r["job_id"]))
+    stats["boards_cut"] = sum(1 for b in found if len(found[b]) > cap)
     lists = [sorted(found[b], reverse=True)[:cap] for b in sorted(found) if found[b]]
-    ids: set[str] = set()
-    for depth in range(cap):
-        for rows in lists:
-            if depth < len(rows):
-                ids.add(rows[depth][1])
-                if len(ids) >= total:
-                    stats.update(jobs=len(ids), capped=True)
-                    return ids, stats
-    stats["jobs"] = len(ids)
+    order = [rows[depth][1] for depth in range(cap) for rows in lists if depth < len(rows)]  # boards in turn
+    ids = set(order[:total])
+    stats.update(jobs=len(ids), capped=len(order) > total)
     return ids, stats
