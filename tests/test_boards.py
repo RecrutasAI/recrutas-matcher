@@ -105,7 +105,9 @@ def test_workday_key_fixed_vectors_shared_with_recrutas():
     assert B.workday_key("https://wd3.myworkdaysite.com/en-US/recruiting/acme/External/job/Remote/Engineer_R42") == "914546b87338cd7e"
     for u in ["https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Marketing-Business-Analyst_R69033",
               "https://motorolasolutions.wd5.myworkdayjobs.com/fr/careers/details/Marketing-Business-Analyst_R69033/",
-              "https://MotorolaSolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Montréal-QC/Marketing-Business-Analyst_R69033"]:
+              "https://MotorolaSolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Montréal-QC/Marketing-Business-Analyst_R69033",
+              "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Marketing-Business-Analyst_R69033/apply/applyManually",
+              " https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033 "]:
         assert B.workday_key(u) == "3ae4906693083fee", u
     assert B.workday_key("https://job-boards.greenhouse.io/x/jobs/1") is None
     assert B.workday_key("https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers") is None
@@ -117,3 +119,16 @@ def test_a_workday_apply_link_finds_the_fleet_posting(tmp_path: Path):
          "url": "https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033"}])
     applied = "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Marketing-Business-Analyst_R69033"
     assert B.applied_boards(state, {B.workday_key(applied)}) == {"workday:motorolasolutions/careers"}
+
+
+def test_a_workday_key_alone_adds_a_board_only_when_it_names_one(tmp_path: Path):
+    wd = "https://acme.wd1.myworkdayjobs.com/{}/job/X/Engineer_R42"
+    applied = B.workday_key("https://acme.wd1.myworkdayjobs.com/en-US/Ext/job/Y/Engineer_R42/apply")
+    one = write_state(tmp_path / "one.parquet", [
+        {"job_id": "a", "board_id": "workday:acme/ext", "is_us": True, "title": "E", "url": "https://other.example/1",
+         "apply_url": wd.format("Ext")}])
+    assert B.applied_boards(one, {applied}) == {"workday:acme/ext"}
+    two = write_state(tmp_path / "two.parquet", [
+        {"job_id": "a", "board_id": "workday:acme/ext", "is_us": True, "title": "E", "url": wd.format("Ext")},
+        {"job_id": "b", "board_id": "workday:acme/int", "is_us": True, "title": "E", "url": wd.format("Int")}])
+    assert B.applied_boards(two, {applied}) == set()
