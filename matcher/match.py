@@ -128,9 +128,14 @@ def run(vectors: Path, state: Path, inbox: dict, k: int = TOP_K) -> dict:
     allowed = np.ones(len(ids), dtype=bool)
     picks = top_k(users, jobs, allowed, k) if len(pids) else []
     wanted = {ids[j] for p in picks for j, _ in p}
+    picked = len(wanted)
     # Every open US job on the boards of employers people applied to (boards.py, D46), sent like a match.
+    # Never blocks matching: a failure here only leaves the boards out of this run.
     from .boards import board_job_ids  # local import: boards.py imports first_cut from here
-    applied, board_stats = board_job_ids(state, inbox.get("boards") or [])
+    try:
+        applied, board_stats = board_job_ids(state, inbox.get("boards") or [], embedded=set(ids))
+    except Exception as e:  # noqa: BLE001
+        applied, board_stats = set(), {"error": type(e).__name__}
     wanted |= applied
     held = set(inbox.get("held", []))
     rows = job_rows(state, wanted | held)
@@ -148,5 +153,5 @@ def run(vectors: Path, state: Path, inbox: dict, k: int = TOP_K) -> dict:
     closed = sorted(j for j in held if j not in rows or rows[j].get("closed_at") is not None or rows[j].get("is_us") is not True)
     return {"jobs": out_jobs, "closed": closed, "closed_detail": [closure(j, rows.get(j)) for j in closed],
             "seen": {j: iso(rows[j].get("last_seen")) for j in sorted(held - set(closed)) if iso(rows[j].get("last_seen"))},
-            "stats": {"users": len(pids), "fleet_jobs": len(ids), "picked": len(wanted), "sent": len(out_jobs),
+            "stats": {"users": len(pids), "fleet_jobs": len(ids), "picked": picked, "sent": len(out_jobs),
                       "held": len(held), "closed": len(closed), "applied_boards": board_stats}}
