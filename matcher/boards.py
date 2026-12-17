@@ -11,8 +11,10 @@ Measured Dec 17 on the Dec 14 state: 128 of 164 application links found, on 110 
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -20,6 +22,31 @@ import pyarrow.parquet as pq
 
 from .catalog import link_key
 from .match import first_cut
+
+WORKDAY_HOST = re.compile(r"\.myworkdayjobs\.com$", re.IGNORECASE)
+LOCALE = re.compile(r"^[a-z]{2}-[a-z]{2}$", re.IGNORECASE)
+
+
+def workday_form(url: str | None) -> str | None:
+    """A Workday job link in one form: locale segment dropped, site segment lowercased (people apply on
+    ".../en-US/Careers/job/...", the Fleet stores ".../careers/job/..."). Same as Recrutas's
+    server/lib/workday-link.ts workdayForm. Not a Workday link (or unreadable): None."""
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    if not WORKDAY_HOST.search(host):
+        return None
+    segs = [s for s in parts.path.split("/") if s]
+    if segs and LOCALE.match(segs[0]):
+        segs.pop(0)
+    if segs:
+        segs[0] = segs[0].lower()
+    return f"{parts.scheme}://{host}/{'/'.join(segs)}"
+
 
 MAX_PER_BOARD = 100  # newest first; a big employer has thousands
 MAX_TOTAL = 3000     # all boards together: bounds the outbox (fleet-ingest memory, D74)
@@ -41,9 +68,10 @@ def applied_boards(state: Path, keys: set[str]) -> set[str]:
         if "duplicate_of" in t.column_names:
             keep = pc.and_(keep, pc.is_null(t.column("duplicate_of")))
         for r in t.filter(keep).to_pylist():
-            k = link_key(r.get("url"))
-            if k in keys:
-                by_url.setdefault(k, set()).add(r["board_id"])
+            for link in (r.get("url"), workday_form(r.get("url"))):
+                k = link_key(link) if link else None
+                if k in keys:
+                    by_url.setdefault(k, set()).add(r["board_id"])
             if r.get("apply_url"):
                 k = link_key(r["apply_url"])
                 if k in keys:

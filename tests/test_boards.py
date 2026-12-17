@@ -97,3 +97,13 @@ def test_duplicates_and_shared_apply_links_pull_in_no_other_board(tmp_path: Path
     ])
     assert B.applied_boards(state, {link_key("https://jobs.lever.co/acme/1")}) == {"lever:acme"}
     assert B.applied_boards(state, {link_key(shared_apply)}) == set()
+
+
+def test_a_workday_apply_link_finds_the_fleet_posting(tmp_path: Path):
+    state = write_state(tmp_path / "s.parquet", [
+        {"job_id": "w0", "board_id": "workday:motorolasolutions/careers", "is_us": True, "title": "Analyst",
+         "url": "https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033"}])
+    applied = "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Marketing-Business-Analyst_R69033"
+    assert link_key(applied) != link_key("https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033")
+    assert B.applied_boards(state, {link_key(B.workday_form(applied))}) == {"workday:motorolasolutions/careers"}
+    assert B.workday_form("https://job-boards.greenhouse.io/x/jobs/1") is None
