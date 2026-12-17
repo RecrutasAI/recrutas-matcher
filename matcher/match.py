@@ -133,8 +133,9 @@ def run(vectors: Path, state: Path, inbox: dict, k: int = TOP_K) -> dict:
     # Never blocks matching: a failure here only leaves the boards out of this run.
     from .boards import board_job_ids  # local import: boards.py imports first_cut from here
     try:
-        applied, board_stats = board_job_ids(state, inbox.get("boards") or [], embedded=set(ids))
+        applied, board_stats = board_job_ids(state, inbox.get("applied_link_keys") or [], embedded=set(ids))
     except Exception as e:  # noqa: BLE001
+        print(f"applied boards skipped: {type(e).__name__}: {e}")
         applied, board_stats = set(), {"error": type(e).__name__}
     wanted |= applied
     held = set(inbox.get("held", []))

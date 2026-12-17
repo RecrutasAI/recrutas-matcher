@@ -1,4 +1,4 @@
-"""Employers people applied to (D46): their boards' open US jobs are sent like matches."""
+"""Employers people applied to (D46): the Fleet's own board of each applied posting, all its open US jobs."""
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +7,7 @@ import pyarrow.parquet as pq
 
 from matcher import boards as B
 from matcher import match as M
+from matcher.catalog import link_key
 
 DIM = 8
 
@@ -21,7 +22,7 @@ def write_vectors(path: Path, vecs: dict[str, list[float]]) -> Path:
 
 def write_state(path: Path, rows: list[dict]) -> Path:
     base = {c: None for c in M.JOB_COLUMNS}
-    pq.write_table(pa.Table.from_pylist([{**base, "duplicate_of": None, **r} for r in rows]), path)
+    pq.write_table(pa.Table.from_pylist([{**base, "duplicate_of": None, "board_id": None, **r} for r in rows]), path)
     return path
 
 
@@ -31,78 +32,53 @@ def unit(i: int) -> list[float]:
     return v
 
 
-def test_board_key_on_real_application_links():
-    cases = {
-        "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Analyst_R69033": "motorolasolutions.wd5.myworkdayjobs.com",
-        "https://recruiting2.ultipro.com/HUS1001HUSCH/JobBoard/b6637591-8c8d/OpportunityApply": "recruiting2.ultipro.com/hus1001husch",
-        "https://job-boards.greenhouse.io/olipop/jobs/8235056003": "job-boards.greenhouse.io/olipop",
-        "https://jobs.lever.co/wpromote/0ff8aaeb": "jobs.lever.co/wpromote",
-        "https://jobs.smartrecruiters.com/oneclick-ui/company/BoschGroup/publication/3ed0cbf6": "jobs.smartrecruiters.com/boschgroup",
-        "https://www.amazon.jobs/en-US/applicant/jobs/10437000": "amazon.jobs",
-        "https://uscareers-docusign.icims.com/jobs/30698/x": "uscareers-docusign.icims.com",
-        "https://job-boards.greenhouse.io/embed/job_app?for=Cleo&token=1": "job-boards.greenhouse.io/cleo",
-        "https://boards.greenhouse.io/embed/job_board?for=acme": "boards.greenhouse.io/acme",
-        "https://jobs.dayforcehcm.com/en-US/asicsuf/CANDIDATEPORTAL/jobs/590": "jobs.dayforcehcm.com/asicsuf",
-        "https://app.dover.com/apply/acme/123": "app.dover.com/acme",
-        "https://wd1.myworkdaysite.com/en-US/recruiting/acme/External/job/X": "wd1.myworkdaysite.com/acme",
-        "https://www.acme.com/careers/job/1": "acme.com",
-    }
-    for link, key in cases.items():
-        assert B.board_key(link) == key, link
+MOTO = "workday:moto/careers"
+APPLIED = "https://moto.wd5.myworkdayjobs.com/Careers/job/Old_9"
 
 
-def test_board_key_never_the_whole_shared_host():
-    for link in ["https://job-boards.greenhouse.io/embed/job_app?token=1", "https://jobs.lever.co/",
-                 "https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=x", "https://jobs.workable.com/view/abc"]:
-        assert B.board_key(link) is None, link
+def rows():
+    return [
+        # The posting the person applied to: closed since, still names its board.
+        {"job_id": "m0", "board_id": MOTO, "url": APPLIED, "is_us": True, "title": "Old", "closed_at": "2026-12-01"},
+        {"job_id": "m1", "board_id": MOTO, "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/A_1", "is_us": True, "title": "A"},
+        {"job_id": "m2", "board_id": MOTO, "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/B_2", "is_us": False, "title": "B"},
+        {"job_id": "m4", "board_id": MOTO, "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/D_4", "is_us": True, "title": "D"},  # no vector
+        # Another employer on the same Workday data center: never pulled in.
+        {"job_id": "x1", "board_id": "workday:other/jobs", "url": "https://other.wd5.myworkdayjobs.com/Jobs/job/E_5", "is_us": True, "title": "E"},
+        # Found through its apply link.
+        {"job_id": "g0", "board_id": "greenhouse:acme", "url": "https://acme.com/careers?gh_jid=1",
+         "apply_url": "https://job-boards.greenhouse.io/acme/jobs/1", "is_us": True, "title": "G0", "closed_at": "2026-11-01"},
+        {"job_id": "g1", "board_id": "greenhouse:acme", "url": "https://acme.com/careers?gh_jid=2", "is_us": True, "title": "G1"},
+    ]
 
 
-def test_board_key_rejects_junk_and_malformed():
-    for link in [None, 12, "not a link", "https://[foo/jobs/1"]:
-        assert B.board_key(link) is None
+def test_run_sends_open_us_jobs_on_the_applied_boards_only(tmp_path: Path):
+    vectors = write_vectors(tmp_path / "v.parquet", {"m1": unit(0), "m2": unit(1), "x1": unit(2), "g1": unit(3), "m0": unit(4)})
+    state = write_state(tmp_path / "s.parquet", rows())
+    keys = [link_key(APPLIED), link_key("https://job-boards.greenhouse.io/acme/jobs/1")]
+    out = M.run(vectors, state, {"candidates": [], "held": [], "applied_link_keys": keys})
+    assert sorted(j["job_id"] for j in out["jobs"]) == ["g1", "m1"]  # open, US, with a vector; not the other employer
+    assert out["stats"]["applied_boards"] == {"asked": 2, "boards": 2, "jobs": 2, "capped": False}
+    assert out["stats"]["picked"] == 0
 
 
-def test_same_board_for_posting_and_apply_link():
-    assert B.board_key("https://stryker.wd1.myworkdayjobs.com/StrykerCareers/job/Irvine/M_R1") == \
-        B.board_key("https://stryker.wd1.myworkdayjobs.com/en-US/StrykerCareers/job/Chicago/S_R2/apply")
-    assert B.board_key("https://boards.greenhouse.io/acme/jobs/1") != B.board_key("https://boards.greenhouse.io/other/jobs/2")
-
-
-def test_run_adds_applied_boards_jobs_open_us_with_vectors(tmp_path: Path):
-    vectors = write_vectors(tmp_path / "v.parquet", {"m1": unit(0), "m2": unit(1), "x1": unit(2), "m3": unit(3), "g1": unit(4)})
-    state = write_state(tmp_path / "s.parquet", [
-        {"job_id": "m1", "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/A_1", "is_us": True, "title": "A"},
-        {"job_id": "m2", "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/B_2", "is_us": False, "title": "B"},
-        {"job_id": "m3", "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/C_3", "is_us": True, "title": "C", "closed_at": "2026-12-01"},
-        {"job_id": "m4", "url": "https://moto.wd5.myworkdayjobs.com/Careers/job/D_4", "is_us": True, "title": "D"},  # no vector
-        {"job_id": "x1", "url": "https://other.wd1.myworkdayjobs.com/Jobs/job/E_5", "is_us": True, "title": "E"},
-        # The Fleet's link is the employer's site; people applied on the Greenhouse apply link.
-        {"job_id": "g1", "url": "https://acme.com/careers?gh_jid=1", "apply_url": "https://job-boards.greenhouse.io/embed/job_app?for=acme", "is_us": True, "title": "G"},
-    ])
-    inbox = {"candidates": [], "held": [], "boards": ["https://moto.wd5.myworkdayjobs.com/en-US/Careers/job/Z_9/apply",
-                                                         "https://job-boards.greenhouse.io/acme/jobs/7"]}
-    out = M.run(vectors, state, inbox)
-    assert sorted(j["job_id"] for j in out["jobs"]) == ["g1", "m1"]
-    assert out["stats"]["applied_boards"]["jobs"] == 2 and out["stats"]["picked"] == 0
-
-
-def test_run_without_boards_is_unchanged(tmp_path: Path):
-    vectors = write_vectors(tmp_path / "v.parquet", {"j1": unit(0)})
-    state = write_state(tmp_path / "s.parquet", [{"job_id": "j1", "url": "https://a.com/j/1", "is_us": True, "title": "A"}])
+def test_unknown_or_junk_keys_send_nothing(tmp_path: Path):
+    vectors = write_vectors(tmp_path / "v.parquet", {"m1": unit(0)})
+    state = write_state(tmp_path / "s.parquet", rows())
+    out = M.run(vectors, state, {"candidates": [], "held": [], "applied_link_keys": ["0123456789abcdef", "nope", 5]})
+    assert out["jobs"] == [] and out["stats"]["applied_boards"]["asked"] == 1 and out["stats"]["applied_boards"]["boards"] == 0
     out = M.run(vectors, state, {"candidates": [], "held": []})
     assert out["jobs"] == [] and out["stats"]["applied_boards"]["boards"] == 0
 
 
-def test_caps_keep_the_newest_and_share_the_total(tmp_path: Path):
-    rows = [{"job_id": f"a{i}", "url": f"https://big.wd1.myworkdayjobs.com/C/job/{i}", "is_us": True, "title": "T",
-             "posted_at": f"2026-12-{i + 1:02d}"} for i in range(5)]
-    rows += [{"job_id": f"b{i}", "url": f"https://small.wd1.myworkdayjobs.com/C/job/{i}", "is_us": True, "title": "T",
+def test_caps_newest_first_boards_in_turn_and_unembedded_skipped(tmp_path: Path):
+    big = [{"job_id": f"a{i}", "board_id": "workday:big/c", "url": f"https://big.example/job/{i}", "is_us": True, "title": "T",
+            "posted_at": f"2026-12-{i + 1:02d}"} for i in range(5)]
+    small = [{"job_id": f"b{i}", "board_id": "workday:small/c", "url": f"https://small.example/job/{i}", "is_us": True, "title": "T",
               "posted_at": f"2026-11-{i + 1:02d}"} for i in range(2)]
-    state = write_state(tmp_path / "s.parquet", rows)
-    links = ["https://big.wd1.myworkdayjobs.com/C/job/x", "https://small.wd1.myworkdayjobs.com/C/job/y"]
-    ids, _ = B.board_job_ids(state, links, cap=2)
-    assert ids == {"a4", "a3", "b1", "b0"}
-    ids, stats = B.board_job_ids(state, links, cap=5, total=3)
-    assert len(ids) == 3 and stats["capped"] and {"a4", "b1"} <= ids  # boards in turn, newest first
-    ids, _ = B.board_job_ids(state, links, embedded={"a0", "b0"})
-    assert ids == {"a0", "b0"}  # unembedded jobs never use up the cap
+    state = write_state(tmp_path / "s.parquet", big + small)
+    keys = [link_key("https://big.example/job/0"), link_key("https://small.example/job/0")]
+    assert B.board_job_ids(state, keys, cap=2)[0] == {"a4", "a3", "b1", "b0"}
+    ids, stats = B.board_job_ids(state, keys, cap=5, total=3)
+    assert ids == {"a4", "a3", "b1"} and stats["capped"]  # boards in order, in turn, newest first
+    assert B.board_job_ids(state, keys, embedded={"a0", "b0"})[0] == {"a0", "b0"}
