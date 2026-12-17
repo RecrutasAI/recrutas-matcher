@@ -11,6 +11,7 @@ Measured Dec 17 on the Dec 14 state: 128 of 164 application links found, on 110 
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -23,29 +24,37 @@ import pyarrow.parquet as pq
 from .catalog import link_key
 from .match import first_cut
 
-WORKDAY_HOST = re.compile(r"\.myworkdayjobs\.com$", re.IGNORECASE)
-LOCALE = re.compile(r"^[a-z]{2}-[a-z]{2}$", re.IGNORECASE)
+OWN_HOST = re.compile(r"^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$")
+SITE_HOST = re.compile(r"^wd\d+\.myworkdaysite\.com$")
+REQ = re.compile(r"^[a-z0-9-]{3,}$")
 
 
-def workday_form(url: str | None) -> str | None:
-    """A Workday job link in one form: locale segment dropped, site segment lowercased (people apply on
-    ".../en-US/Careers/job/...", the Fleet stores ".../careers/job/..."). Same as Recrutas's
-    server/lib/workday-link.ts workdayForm. Not a Workday link (or unreadable): None."""
-    if not url:
+def workday_key(url: str | None) -> str | None:
+    """One key for a Workday posting, whatever link reaches it: first 16 hex of SHA-1 of
+    "wd|<tenant>|<requisition>", lowercase (tenant from the host, or after "recruiting/" on myworkdaysite.com;
+    requisition after the last "_" of the last path segment). Same as Recrutas's server/lib/workday-link.ts
+    workdayKey (fixed test vectors in both). None when not a Workday posting link."""
+    if not url or "myworkday" not in url.lower():
         return None
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
     except ValueError:
         return None
-    if not WORKDAY_HOST.search(host):
-        return None
     segs = [s for s in parts.path.split("/") if s]
-    if segs and LOCALE.match(segs[0]):
-        segs.pop(0)
-    if segs:
-        segs[0] = segs[0].lower()
-    return f"{parts.scheme}://{host}/{'/'.join(segs)}"
+    m = OWN_HOST.match(host)
+    tenant = m.group(1) if m else None
+    if not tenant and SITE_HOST.match(host):
+        low = [s.lower() for s in segs]
+        i = low.index("recruiting") if "recruiting" in low else -1
+        tenant = low[i + 1] if i >= 0 and i + 1 < len(low) else None
+    if not tenant:
+        return None
+    last = segs[-1] if segs else ""
+    req = last.rsplit("_", 1)[1].lower() if "_" in last else ""
+    if not REQ.match(req) or not any(c.isdigit() for c in req):
+        return None
+    return hashlib.sha1(f"wd|{tenant}|{req}".encode()).hexdigest()[:16]
 
 
 MAX_PER_BOARD = 100  # newest first; a big employer has thousands
@@ -68,14 +77,13 @@ def applied_boards(state: Path, keys: set[str]) -> set[str]:
         if "duplicate_of" in t.column_names:
             keep = pc.and_(keep, pc.is_null(t.column("duplicate_of")))
         for r in t.filter(keep).to_pylist():
-            for link in (r.get("url"), workday_form(r.get("url"))):
-                k = link_key(link) if link else None
-                if k in keys:
+            for k in (link_key(r.get("url")), workday_key(r.get("url"))):
+                if k and k in keys:
                     by_url.setdefault(k, set()).add(r["board_id"])
             if r.get("apply_url"):
-                k = link_key(r["apply_url"])
-                if k in keys:
-                    by_apply.setdefault(k, set()).add(r["board_id"])
+                for k in (link_key(r["apply_url"]), workday_key(r["apply_url"])):
+                    if k and k in keys:
+                        by_apply.setdefault(k, set()).add(r["board_id"])
     boards = set().union(*by_url.values()) if by_url else set()
     for k, found in by_apply.items():
         if k not in by_url and len(found) == 1:

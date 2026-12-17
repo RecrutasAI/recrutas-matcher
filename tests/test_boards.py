@@ -99,11 +99,21 @@ def test_duplicates_and_shared_apply_links_pull_in_no_other_board(tmp_path: Path
     assert B.applied_boards(state, {link_key(shared_apply)}) == set()
 
 
+def test_workday_key_fixed_vectors_shared_with_recrutas():
+    # The same hex strings as RecrutasAI/recrutas test/workday-link.test.ts.
+    assert B.workday_key("https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033") == "3ae4906693083fee"
+    assert B.workday_key("https://wd3.myworkdaysite.com/en-US/recruiting/acme/External/job/Remote/Engineer_R42") == "914546b87338cd7e"
+    for u in ["https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Marketing-Business-Analyst_R69033",
+              "https://motorolasolutions.wd5.myworkdayjobs.com/fr/careers/details/Marketing-Business-Analyst_R69033/",
+              "https://MotorolaSolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Montréal-QC/Marketing-Business-Analyst_R69033"]:
+        assert B.workday_key(u) == "3ae4906693083fee", u
+    assert B.workday_key("https://job-boards.greenhouse.io/x/jobs/1") is None
+    assert B.workday_key("https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers") is None
+
+
 def test_a_workday_apply_link_finds_the_fleet_posting(tmp_path: Path):
     state = write_state(tmp_path / "s.parquet", [
         {"job_id": "w0", "board_id": "workday:motorolasolutions/careers", "is_us": True, "title": "Analyst",
          "url": "https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033"}])
     applied = "https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Chicago-IL/Marketing-Business-Analyst_R69033"
-    assert link_key(applied) != link_key("https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/Chicago-IL/Marketing-Business-Analyst_R69033")
-    assert B.applied_boards(state, {link_key(B.workday_form(applied))}) == {"workday:motorolasolutions/careers"}
-    assert B.workday_form("https://job-boards.greenhouse.io/x/jobs/1") is None
+    assert B.applied_boards(state, {B.workday_key(applied)}) == {"workday:motorolasolutions/careers"}
