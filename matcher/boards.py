@@ -60,20 +60,17 @@ def workday_key(url: str | None) -> str | None:
     return hashlib.sha1(f"wd|{tenant}|{req}".encode()).hexdigest()[:16]
 
 
-def workday_tenant_key(tenant: str | None) -> str | None:
-    """The employer behind Workday boards: first 16 hex of SHA-1 of "wdt|<tenant>", lowercase. Same as
-    Recrutas's server/lib/workday-link.ts workdayTenantKey (fixed test vectors in both). Recrutas sends it
-    for every applied Workday link, so the employer's boards are watched even when the posting itself is
-    gone from the Fleet state (Motorola Solutions, Dec 18: closed before the Fleet first read it)."""
-    t = (tenant or "").strip().lower()
-    return hashlib.sha1(f"wdt|{t}".encode()).hexdigest()[:16] if t else None
-
-
-def board_tenant(board_id: str | None) -> str | None:
-    """'workday:motorolasolutions/careers' -> 'motorolasolutions'; None for other boards."""
+def workday_site_key(board_id: str | None) -> str | None:
+    """A Workday board's key: first 16 hex of SHA-1 of "wds|<tenant>|<site>" from its board id
+    'workday:<tenant>/<site>' (lowercase). Same as Recrutas's server/lib/workday-link.ts workdaySiteKey
+    of any link on that site (fixed test vectors in both). Recrutas sends it for every applied Workday link,
+    so the board applied on is watched even when the posting itself is gone from the Fleet state
+    (Motorola Solutions, Dec 18: closed before the Fleet first read it). The site, not the whole tenant:
+    one tenant can host many companies (ghc: Framebridge, Kaplan, Dekko...)."""
     if not board_id or not board_id.startswith("workday:"):
         return None
-    return board_id[len("workday:"):].split("/", 1)[0] or None
+    tenant, _, site = board_id[len("workday:"):].lower().partition("/")
+    return hashlib.sha1(f"wds|{tenant}|{site}".encode()).hexdigest()[:16] if tenant and site else None
 
 
 MAX_PER_BOARD = 100  # newest first; a big employer has thousands
@@ -85,11 +82,11 @@ def applied_boards(state: Path, keys: set[str]) -> set[str]:
     counts only for a key no posting link has and only when it names one board (a shared careers page used
     as the apply link on many boards must not pull them all in). A workday_key is looser than a link key
     (two boards of one tenant could share a requisition), so a key found only that way also needs one
-    board. A workday_tenant_key adds every Workday board of that employer. Repeats marked duplicate_of are
+    board. A workday_site_key adds the Workday board it names. Repeats marked duplicate_of are
     skipped."""
     by_url: dict[str, set[str]] = {}
     by_wd: dict[str, set[str]] = {}
-    tenant_boards: set[str] = set()
+    workday_boards: set[str] = set()
     by_apply: dict[str, set[str]] = {}
     if not keys:
         return set()
@@ -102,7 +99,7 @@ def applied_boards(state: Path, keys: set[str]) -> set[str]:
             keep = pc.and_(keep, pc.is_null(t.column("duplicate_of")))
         for r in t.filter(keep).to_pylist():
             if r["board_id"].startswith("workday:"):
-                tenant_boards.add(r["board_id"])
+                workday_boards.add(r["board_id"])
             k = link_key(r.get("url"))
             if k and k in keys:
                 by_url.setdefault(k, set()).add(r["board_id"])
@@ -114,8 +111,8 @@ def applied_boards(state: Path, keys: set[str]) -> set[str]:
                     if k and k in keys:
                         by_apply.setdefault(k, set()).add(r["board_id"])
     boards = set().union(*by_url.values()) if by_url else set()
-    # The employer's own Workday boards, by tenant (every site of it: Careers, University...).
-    boards |= {b for b in tenant_boards if workday_tenant_key(board_tenant(b)) in keys}
+    # The Workday board applied on, by its site key, even when the posting is gone from the state.
+    boards |= {b for b in workday_boards if workday_site_key(b) in keys}
     for k, found in by_wd.items():
         if k not in by_url and len(found) == 1:
             boards |= found
