@@ -132,3 +132,19 @@ def test_a_workday_key_alone_adds_a_board_only_when_it_names_one(tmp_path: Path)
         {"job_id": "a", "board_id": "workday:acme/ext", "is_us": True, "title": "E", "url": wd.format("Ext")},
         {"job_id": "b", "board_id": "workday:acme/int", "is_us": True, "title": "E", "url": wd.format("Int")}])
     assert B.applied_boards(two, {applied}) == set()
+
+
+def test_workday_tenant_key_fixed_vectors_shared_with_recrutas():
+    # The same hex strings as RecrutasAI/recrutas test/workday-link.test.ts.
+    assert B.workday_tenant_key("motorolasolutions") == "b9ff35d8e4320ff0"
+    assert B.workday_tenant_key("acme") == "af107e1333885e9a"
+    assert B.board_tenant("workday:motorolasolutions/careers") == "motorolasolutions"
+    assert B.board_tenant("greenhouse:acme") is None
+
+
+def test_a_tenant_key_adds_the_employers_workday_boards_when_the_posting_is_gone(tmp_path: Path):
+    state = write_state(tmp_path / "s.parquet", [
+        {"job_id": "a", "board_id": "workday:motorolasolutions/careers", "is_us": True, "title": "A", "url": "https://motorolasolutions.wd5.myworkdayjobs.com/careers/job/X/A_R1"},
+        {"job_id": "b", "board_id": "workday:motorolasolutions/university", "is_us": True, "title": "B", "url": "https://motorolasolutions.wd5.myworkdayjobs.com/university/job/X/B_R2"},
+        {"job_id": "c", "board_id": "workday:other/careers", "is_us": True, "title": "C", "url": "https://other.wd5.myworkdayjobs.com/careers/job/X/C_R3"}])
+    assert B.applied_boards(state, {"b9ff35d8e4320ff0"}) == {"workday:motorolasolutions/careers", "workday:motorolasolutions/university"}
