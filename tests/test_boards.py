@@ -139,6 +139,9 @@ def test_workday_site_key_fixed_vectors_shared_with_recrutas():
     assert B.workday_site_key("workday:motorolasolutions/careers") == "4f5fa5f7d44036db"
     assert B.workday_site_key("workday:acme/External") == "5053f71e58616e6c"
     assert B.workday_site_key("greenhouse:acme") is None
+    # A data-center part in the slug: the site is still its last part.
+    assert B.workday_site_key("workday:atmosenergy/wd108/external_career_site") == B.workday_site_key("workday:atmosenergy/external_career_site")
+    assert B.workday_site_key("workday:acme") is None
 
 
 def test_a_site_key_adds_only_that_board_when_the_posting_is_gone(tmp_path: Path):

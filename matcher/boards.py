@@ -69,7 +69,12 @@ def workday_site_key(board_id: str | None) -> str | None:
     one tenant can host many companies (ghc: Framebridge, Kaplan, Dekko...)."""
     if not board_id or not board_id.startswith("workday:"):
         return None
-    tenant, _, site = board_id[len("workday:"):].lower().partition("/")
+    # The site is the slug's last part: two boards carry the data center in between
+    # (workday:atmosenergy/wd108/external_career_site), which a link never names as a site.
+    slug = board_id[len("workday:"):].lower()
+    tenant, site = slug.split("/", 1)[0], slug.rpartition("/")[2]
+    if "/" not in slug:
+        site = ""
     return hashlib.sha1(f"wds|{tenant}|{site}".encode()).hexdigest()[:16] if tenant and site else None
 
 
