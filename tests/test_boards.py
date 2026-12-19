@@ -132,3 +132,21 @@ def test_a_workday_key_alone_adds_a_board_only_when_it_names_one(tmp_path: Path)
         {"job_id": "a", "board_id": "workday:acme/ext", "is_us": True, "title": "E", "url": wd.format("Ext")},
         {"job_id": "b", "board_id": "workday:acme/int", "is_us": True, "title": "E", "url": wd.format("Int")}])
     assert B.applied_boards(two, {applied}) == set()
+
+
+def test_workday_site_key_fixed_vectors_shared_with_recrutas():
+    # The same hex strings as RecrutasAI/recrutas test/workday-link.test.ts.
+    assert B.workday_site_key("workday:motorolasolutions/careers") == "4f5fa5f7d44036db"
+    assert B.workday_site_key("workday:acme/External") == "5053f71e58616e6c"
+    assert B.workday_site_key("greenhouse:acme") is None
+    # A data-center part in the slug: the site is still its last part.
+    assert B.workday_site_key("workday:atmosenergy/wd108/external_career_site") == B.workday_site_key("workday:atmosenergy/external_career_site")
+    assert B.workday_site_key("workday:acme") is None
+
+
+def test_a_site_key_adds_only_that_board_when_the_posting_is_gone(tmp_path: Path):
+    state = write_state(tmp_path / "s.parquet", [
+        {"job_id": "a", "board_id": "workday:ghc/framebridge_careers", "is_us": True, "title": "A", "url": "https://ghc.wd1.myworkdayjobs.com/Framebridge_Careers/job/X/A_R1"},
+        {"job_id": "b", "board_id": "workday:ghc/kaplan_dbs_career", "is_us": True, "title": "B", "url": "https://ghc.wd1.myworkdayjobs.com/Kaplan_DBS_Career/job/X/B_R2"}])
+    key = B.workday_site_key("workday:ghc/framebridge_careers")
+    assert B.applied_boards(state, {key}) == {"workday:ghc/framebridge_careers"}
